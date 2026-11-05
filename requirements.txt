@@ -1,0 +1,9 @@
+# Versions fixées : mediapipe >= 0.10.22 a retiré l'API mp.solutions.pose,
+# et mediapipe 0.10.21 impose numpy < 2 (donc opencv 4.11 max).
+opencv-python==4.11.0.86
+mediapipe==0.10.21
+numpy<2
+protobuf>=4.25.3,<5   # exigé par mediapipe 0.10.21 (streamlit l'accepte)
+matplotlib
+scikit-learn
+streamlit>=1.50

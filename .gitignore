@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Projet
+data/*
+!data/.gitkeep
+venv/
+.env
+*.mp4
+*.avi
