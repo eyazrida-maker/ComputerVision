@@ -2,6 +2,7 @@
 
 Lancer depuis la racine du dépôt :   streamlit run dashboard/app.py
 """
+import base64
 import glob
 import os
 import sys
@@ -86,6 +87,18 @@ def afficher_etat(etat, raison=""):
         unsafe_allow_html=True)
 
 
+def afficher_image(zone, frame_bgr):
+    """Affiche une image sans passer par le fichier temporaire de Streamlit
+    (évite l'icône cassée causée par la suppression trop rapide de ce fichier)."""
+    ok, buf = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if ok:
+        b64 = base64.b64encode(buf).decode()
+        zone.markdown(
+            f'<img src="data:image/jpeg;base64,{b64}" style="width:100%">',
+            unsafe_allow_html=True,
+        )
+
+
 afficher_etat(NORMAL, "En attente du démarrage")
 
 # ---------------------------------------------------------------- analyse
@@ -135,8 +148,7 @@ if demarrer:
 
                 if r["n"] % 3 == 0:        # on n'affiche qu'une frame sur 3 (fluidité)
                     if afficher_video:
-                        zone_video.image(cv2.cvtColor(r["frame"], cv2.COLOR_BGR2RGB),
-                                         width="stretch")
+                        afficher_image(zone_video, r["frame"])
                     if feats:
                         with zone_metriques.container():
                             c1, c2, c3 = st.columns(3)
