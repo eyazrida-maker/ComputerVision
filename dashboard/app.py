@@ -16,7 +16,8 @@ RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(RACINE, "src"))
 
 from alerts import GestionnaireAlertes, charger_env  # noqa: E402
-from config import DEMO, DESCRIPTIONS, PROFILS, REEL, seuils_du_profil  # noqa: E402
+from config import (DEMO, DESCRIPTIONS, PROFILS, REEL, seuils_du_profil,  # noqa: E402
+                    seuils_absence_du_profil)
 from etat_corporel import ACTIF, ENDORMI, IMMOBILITE  # noqa: E402
 from fall_detector import ALERTE, CHUTE_DETECTEE, NORMAL  # noqa: E402
 from pipeline import traiter_source  # noqa: E402
@@ -81,6 +82,7 @@ with st.sidebar:
 
     # ---- réglages avancés : cachés, avec des noms clairs et valeurs du profil par défaut
     seuils, seuils_immo = seuils_du_profil(profil)
+    seuils_abs = seuils_absence_du_profil(profil)
     with st.expander("⚙️ Réglages avancés"):
         st.caption("Facultatif. Les valeurs par défaut dépendent du mode choisi.")
         seuils.vitesse_chute = st.slider(
@@ -182,19 +184,21 @@ if demarrer:
                 st.warning("Identifiants email absents : mode simulation (aucun email envoyé).")
 
         historique, journal = [], []
-        etat_prec, corps_prec = NORMAL, ACTIF
+        etat_prec, corps_prec, abs_prec = NORMAL, ACTIF, "PRESENT"
         flux = None
         try:
             flux = traiter_source(source, seuils, dessiner=afficher_squelette,
                                   zone_repos=zone_repos,
                                   nuit=True if forcer_nuit else None,
-                                  seuils_immobilite=seuils_immo)
+                                  seuils_immobilite=seuils_immo,
+                                  seuils_absence=seuils_abs)
             for r in flux:
                 etat, etat_corps = r["etat"], r["etat_corps"]
                 feats, t = r["features"], r["t"]
                 if alertes:
                     alertes.traiter(etat, r["raison"])
                     alertes.traiter_corps(etat_corps, r["raison_corps"])
+                    alertes.traiter_absence(r["etat_absence"], r["raison_absence"])
                 if feats:
                     historique.append({"t": round(t, 2),
                                        "Vitesse de descente": feats["vitesse_v"],
@@ -210,6 +214,10 @@ if demarrer:
                     journal.append({"Temps": minsec(t), "Événement": EVENEMENTS_CORPS[etat_corps],
                                     "Détail": r["raison_corps"]})
                     corps_prec, change = etat_corps, True
+                if r["etat_absence"] != abs_prec:
+                    journal.append({"Temps": minsec(t), "Événement": f"Absence : {r['etat_absence']}",
+                                    "Détail": r["raison_absence"]})
+                    abs_prec, change = r["etat_absence"], True
                 if change or (etat_corps != ACTIF and r["n"] % 30 == 0):
                     afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"])
                 if change:

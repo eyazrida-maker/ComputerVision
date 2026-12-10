@@ -4,9 +4,10 @@ Les identifiants sont lus dans le fichier .env (jamais sur GitHub, voir .env.exa
 Sans identifiants valides, le module passe en MODE SIMULATION : il affiche l'alerte
 au lieu de l'envoyer, ce qui permet de développer sans compte email.
 
-Deux types d'alertes, avec chacune son anti-spam :
-  - traiter()       : chute confirmée (état ALERTE)
-  - traiter_corps() : SUSPICION d'immobilité prolongée (état IMMOBILITE_PROLONGEE)
+Trois types d'alertes, avec chacune son anti-spam :
+  - traiter()         : chute confirmée (état ALERTE)
+  - traiter_corps()   : SUSPICION d'immobilité prolongée (état IMMOBILITE_PROLONGEE)
+  - traiter_absence() : SUSPICION d'absence prolongée devant la caméra (ABSENCE_PROLONGEE)
 
 Test d'envoi réel :  python src/alerts.py --test
 """
@@ -21,6 +22,7 @@ from email.message import EmailMessage
 
 from fall_detector import ALERTE
 from etat_corporel import IMMOBILITE
+from absence import ABSENCE_PROLONGEE
 
 
 def charger_env(chemin=".env"):
@@ -75,15 +77,17 @@ def envoyer_email(config, sujet, corps, image_jpeg=None):
 
 
 class GestionnaireAlertes:
-    """Déclenche un email quand l'état PASSE à ALERTE (chute) ou à IMMOBILITE_PROLONGEE
-    (suspicion), avec un délai minimum entre deux emails du même type (anti-spam).
-    L'envoi se fait dans un thread pour ne pas figer la vidéo."""
+    """Déclenche un email quand l'état PASSE à ALERTE (chute), à IMMOBILITE_PROLONGEE
+    ou à ABSENCE_PROLONGEE (suspicions), avec un délai minimum entre deux emails du
+    même type (anti-spam). L'envoi se fait dans un thread pour ne pas figer la vidéo."""
 
     def __init__(self, config=None, delai_minimum=300.0, delai_minimum_corps=1800.0,
+                 delai_minimum_absence=3600.0,
                  asynchrone=True, envoyeur=None, horloge=time.monotonic):
         self.config = config or ConfigEmail.depuis_env()
         self.delai_minimum = delai_minimum              # s entre deux emails de chute
         self.delai_minimum_corps = delai_minimum_corps  # s entre deux emails d'immobilité
+        self.delai_minimum_absence = delai_minimum_absence  # s entre deux emails d'absence
         self.asynchrone = asynchrone
         self._envoyeur = envoyeur or envoyer_email
         self._horloge = horloge
@@ -91,6 +95,8 @@ class GestionnaireAlertes:
         self._dernier_envoi = None
         self._corps_prec = None
         self._dernier_envoi_corps = None
+        self._absence_prec = None
+        self._dernier_envoi_absence = None
         self.simulation = not self.config.complete()
         if self.simulation:
             print("[alertes] Identifiants email absents : MODE SIMULATION (rien n'est envoyé).")
@@ -134,6 +140,28 @@ class GestionnaireAlertes:
                  f"Détail : {raison or 'non précisé'}\n\n"
                  "Ceci est une SUSPICION : la personne dort peut-être ou se repose. "
                  "Merci de vérifier si possible.")
+        self._expedier(sujet, corps, None)
+        return True
+
+    def traiter_absence(self, etat_absence, raison=""):
+        """Absence prolongée de la caméra. À appeler à chaque frame.
+        Renvoie True si un email part. C'est une SUSPICION, jamais un constat."""
+        nouvelle = (etat_absence == ABSENCE_PROLONGEE and self._absence_prec != ABSENCE_PROLONGEE)
+        self._absence_prec = etat_absence
+        if not nouvelle:
+            return False
+        maintenant = self._horloge()
+        if (self._dernier_envoi_absence is not None
+                and maintenant - self._dernier_envoi_absence < self.delai_minimum_absence):
+            return False
+        self._dernier_envoi_absence = maintenant
+
+        heure = datetime.now().strftime("%d/%m/%Y à %H:%M:%S")
+        sujet = "Attention : absence prolongée devant la caméra"
+        corps = (f"La personne n'est plus vue par la caméra ({heure}).\n"
+                 f"Détail : {raison or 'non précisé'}\n\n"
+                 "Ceci est une SUSPICION : elle est peut-être simplement dans une autre pièce "
+                 "ou sortie. Merci de vérifier si possible.")
         self._expedier(sujet, corps, None)
         return True
 

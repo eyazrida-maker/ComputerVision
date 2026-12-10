@@ -8,6 +8,7 @@ Les profils renvoient des objets NEUFS (pas de partage d'état entre deux analys
 """
 from fall_detector import Seuils
 from etat_corporel import SeuilsImmobilite
+from absence import SeuilsAbsence
 
 DEMO = "Démo rapide"
 REEL = "Usage réel"
@@ -29,4 +30,13 @@ def seuils_du_profil(profil):
                                  seuil_hors_repos=20.0, seuil_redresse=30.0))
     if profil == REEL:
         return Seuils(duree_alerte=20.0), SeuilsImmobilite()
+    raise ValueError(f"Profil inconnu : {profil}")
+
+
+def seuils_absence_du_profil(profil):
+    """Renvoie SeuilsAbsence pour le profil demandé."""
+    if profil == DEMO:
+        return SeuilsAbsence(tolerance=2.0, duree_absence=15.0, duree_retour=2.0)
+    if profil == REEL:
+        return SeuilsAbsence()   # 30 min d'absence continue
     raise ValueError(f"Profil inconnu : {profil}")
