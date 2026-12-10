@@ -2,7 +2,7 @@
 
 traiter_source(...) est un GÉNÉRATEUR : à chaque frame il produit un dictionnaire
     {"n", "t", "frame", "points", "features", "etat", "raison",
-     "etat_corps", "raison_corps"}
+     "etat_corps", "raison_corps", "etat_absence", "raison_absence"}
 Le consommateur (affichage OpenCV, Streamlit, export CSV...) décide quoi en faire.
 
 Paramètres utiles pour l'immobilité :
@@ -20,6 +20,7 @@ from pose import DetecteurPose
 from features import CalculateurFeatures
 from fall_detector import DetecteurChute
 from etat_corporel import AnalyseurImmobilite
+from absence import AnalyseurAbsence
 
 
 def est_nuit(maintenant=None):
@@ -29,7 +30,8 @@ def est_nuit(maintenant=None):
 
 
 def traiter_source(source, seuils=None, detecteur_pose=None, dessiner=False,
-                   zone_repos=None, nuit=None, seuils_immobilite=None):
+                   zone_repos=None, nuit=None, seuils_immobilite=None,
+                   seuils_absence=None):
     cap = ouvrir_source(source)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     aspect = cap.get(cv2.CAP_PROP_FRAME_WIDTH) / max(cap.get(cv2.CAP_PROP_FRAME_HEIGHT), 1)
@@ -45,6 +47,7 @@ def traiter_source(source, seuils=None, detecteur_pose=None, dessiner=False,
     calculateur = CalculateurFeatures()
     detecteur = DetecteurChute(seuils)
     analyseur = AnalyseurImmobilite(seuils_immobilite)
+    analyseur_absence = AnalyseurAbsence(seuils_absence)
 
     n = 0
     t0 = time.monotonic()
@@ -65,11 +68,13 @@ def traiter_source(source, seuils=None, detecteur_pose=None, dessiner=False,
             nuit_actuelle = est_nuit() if nuit_auto else bool(nuit)
             etat_corps = analyseur.mettre_a_jour(points, feats, couche, etat,
                                                  aspect, zone_repos, nuit_actuelle)
+            etat_absence = analyseur_absence.mettre_a_jour(points is not None, t, etat)
             if dessiner and hasattr(detecteur_pose, "dessiner"):
                 detecteur_pose.dessiner(frame)
             yield {"n": n, "t": t, "frame": frame, "points": points,
                    "features": feats, "etat": etat, "raison": detecteur.raison,
-                   "etat_corps": etat_corps, "raison_corps": analyseur.raison}
+                   "etat_corps": etat_corps, "raison_corps": analyseur.raison,
+                   "etat_absence": etat_absence, "raison_absence": analyseur_absence.raison}
             n += 1
     finally:
         cap.release()
