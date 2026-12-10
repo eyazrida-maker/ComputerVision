@@ -15,6 +15,7 @@ import streamlit as st
 RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(RACINE, "src"))
 
+from absence import ABSENCE_PROLONGEE  # noqa: E402
 from alerts import GestionnaireAlertes, charger_env  # noqa: E402
 from config import (DEMO, DESCRIPTIONS, PROFILS, REEL, seuils_du_profil,  # noqa: E402
                     seuils_absence_du_profil)
@@ -116,12 +117,15 @@ st.subheader("Journal des événements")
 zone_journal = st.empty()
 
 
-def statut_global(etat, etat_corps, raison, raison_corps):
+def statut_global(etat, etat_corps, raison, raison_corps,
+                  etat_absence="PRESENT", raison_absence=""):
     """Un seul message pour l'aidant : le plus urgent d'abord."""
     if etat == ALERTE:
         return "#d6282b", "🚨", "ALERTE — personne au sol", raison
     if etat == CHUTE_DETECTEE:
         return "#f08c00", "⚠️", "Chute détectée — vérification en cours", raison
+    if etat_absence == ABSENCE_PROLONGEE:
+        return "#f08c00", "🚪", "Absence prolongée — à vérifier", raison_absence
     if etat_corps == IMMOBILITE:
         return "#f08c00", "⏳", "Immobilité prolongée — à vérifier", raison_corps
     if etat_corps == ENDORMI:
@@ -129,12 +133,14 @@ def statut_global(etat, etat_corps, raison, raison_corps):
     return "#2e9e44", "✅", "Tout va bien", ""
 
 
-def afficher_statut(etat, etat_corps, raison="", raison_corps="", attente=False):
+def afficher_statut(etat, etat_corps, raison="", raison_corps="", attente=False,
+                    etat_absence="PRESENT", raison_absence=""):
     if attente:
         couleur, icone, titre, detail = "#6b7280", "⏸️", "En attente du démarrage", \
             "Choisissez une source puis cliquez sur « Démarrer l'analyse »."
     else:
-        couleur, icone, titre, detail = statut_global(etat, etat_corps, raison, raison_corps)
+        couleur, icone, titre, detail = statut_global(
+            etat, etat_corps, raison, raison_corps, etat_absence, raison_absence)
     zone_statut.markdown(
         f"<div class='carte' style='background:{couleur}'>"
         f"<div class='titre'>{icone} {titre}</div>"
@@ -219,7 +225,9 @@ if demarrer:
                                     "Détail": r["raison_absence"]})
                     abs_prec, change = r["etat_absence"], True
                 if change or (etat_corps != ACTIF and r["n"] % 30 == 0):
-                    afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"])
+                    afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"],
+                                    etat_absence=r["etat_absence"],
+                                    raison_absence=r["raison_absence"])
                 if change:
                     zone_journal.dataframe(pd.DataFrame(journal), width="stretch", hide_index=True)
 
