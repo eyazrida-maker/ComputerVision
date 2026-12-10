@@ -15,7 +15,6 @@ import streamlit as st
 RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(RACINE, "src"))
 
-from absence import ABSENCE_PROLONGEE  # noqa: E402
 from alerts import GestionnaireAlertes, charger_env  # noqa: E402
 from config import (DEMO, DESCRIPTIONS, PROFILS, REEL, seuils_du_profil,  # noqa: E402
                     seuils_absence_du_profil)
@@ -23,7 +22,6 @@ from etat_corporel import ACTIF, ENDORMI, IMMOBILITE  # noqa: E402
 from fall_detector import ALERTE, CHUTE_DETECTEE, NORMAL  # noqa: E402
 from pipeline import traiter_source  # noqa: E402
 
-HISTORIQUE_MAX = 300
 EVENEMENTS_CHUTE = {NORMAL: "Retour à la normale", CHUTE_DETECTEE: "Chute détectée",
                     ALERTE: "ALERTE : personne au sol"}
 EVENEMENTS_CORPS = {ACTIF: "Activité reprise", ENDORMI: "Personne au repos",
@@ -110,22 +108,16 @@ zone_statut = st.empty()
 colonne_video, colonne_infos = st.columns([3, 2])
 zone_video = colonne_video.empty()
 zone_metriques = colonne_infos.empty()
-with colonne_infos.expander("📈 Courbes techniques", expanded=False):
-    zone_courbe_vitesse = st.empty()
-    zone_courbe_angle = st.empty()
 st.subheader("Journal des événements")
 zone_journal = st.empty()
 
 
-def statut_global(etat, etat_corps, raison, raison_corps,
-                  etat_absence="PRESENT", raison_absence=""):
+def statut_global(etat, etat_corps, raison, raison_corps):
     """Un seul message pour l'aidant : le plus urgent d'abord."""
     if etat == ALERTE:
         return "#d6282b", "🚨", "ALERTE — personne au sol", raison
     if etat == CHUTE_DETECTEE:
         return "#f08c00", "⚠️", "Chute détectée — vérification en cours", raison
-    if etat_absence == ABSENCE_PROLONGEE:
-        return "#f08c00", "🚪", "Absence prolongée — à vérifier", raison_absence
     if etat_corps == IMMOBILITE:
         return "#f08c00", "⏳", "Immobilité prolongée — à vérifier", raison_corps
     if etat_corps == ENDORMI:
@@ -133,14 +125,12 @@ def statut_global(etat, etat_corps, raison, raison_corps,
     return "#2e9e44", "✅", "Tout va bien", ""
 
 
-def afficher_statut(etat, etat_corps, raison="", raison_corps="", attente=False,
-                    etat_absence="PRESENT", raison_absence=""):
+def afficher_statut(etat, etat_corps, raison="", raison_corps="", attente=False):
     if attente:
         couleur, icone, titre, detail = "#6b7280", "⏸️", "En attente du démarrage", \
             "Choisissez une source puis cliquez sur « Démarrer l'analyse »."
     else:
-        couleur, icone, titre, detail = statut_global(
-            etat, etat_corps, raison, raison_corps, etat_absence, raison_absence)
+        couleur, icone, titre, detail = statut_global(etat, etat_corps, raison, raison_corps)
     zone_statut.markdown(
         f"<div class='carte' style='background:{couleur}'>"
         f"<div class='titre'>{icone} {titre}</div>"
@@ -189,7 +179,7 @@ if demarrer:
             if alertes.simulation:
                 st.warning("Identifiants email absents : mode simulation (aucun email envoyé).")
 
-        historique, journal = [], []
+        journal = []
         etat_prec, corps_prec, abs_prec = NORMAL, ACTIF, "PRESENT"
         flux = None
         try:
@@ -205,11 +195,6 @@ if demarrer:
                     alertes.traiter(etat, r["raison"])
                     alertes.traiter_corps(etat_corps, r["raison_corps"])
                     alertes.traiter_absence(r["etat_absence"], r["raison_absence"])
-                if feats:
-                    historique.append({"t": round(t, 2),
-                                       "Vitesse de descente": feats["vitesse_v"],
-                                       "Inclinaison du tronc (°)": feats["angle_tronc"]})
-                    del historique[:-HISTORIQUE_MAX]
 
                 change = False
                 if etat != etat_prec:
@@ -225,9 +210,7 @@ if demarrer:
                                     "Détail": r["raison_absence"]})
                     abs_prec, change = r["etat_absence"], True
                 if change or (etat_corps != ACTIF and r["n"] % 30 == 0):
-                    afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"],
-                                    etat_absence=r["etat_absence"],
-                                    raison_absence=r["raison_absence"])
+                    afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"])
                 if change:
                     zone_journal.dataframe(pd.DataFrame(journal), width="stretch", hide_index=True)
 
@@ -239,16 +222,11 @@ if demarrer:
                         couche = (feats["angle_tronc"] > seuils.angle_couche
                                   or feats["ratio"] > seuils.ratio_couche)
                         with zone_metriques.container():
-                            c1, c2, c3 = st.columns(3)
+                            c1, c2 = st.columns(2)
                             c1.metric("Posture", "Couchée" if couche else "Debout / assise")
                             c2.metric("Inclinaison", f"{feats['angle_tronc']:.0f}°")
-                            c3.metric("Temps", minsec(t))
                     else:
                         zone_metriques.info("Aucune personne détectée")
-                    if r["n"] % 9 == 0 and historique:
-                        df = pd.DataFrame(historique).set_index("t")
-                        zone_courbe_vitesse.line_chart(df[["Vitesse de descente"]], height=150)
-                        zone_courbe_angle.line_chart(df[["Inclinaison du tronc (°)"]], height=150)
             zone_video.empty()
             if not journal:
                 zone_journal.info("Aucun événement : rien d'anormal détecté.")
