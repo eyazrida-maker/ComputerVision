@@ -218,6 +218,7 @@ if demarrer:
                 if r["n"] % 3 == 0:        # une frame sur 3 : plus fluide
                     if afficher_video:
                         afficher_image(r["frame"])
+
                     if feats:
                         couche = (feats["angle_tronc"] > seuils.angle_couche
                                   or feats["ratio"] > seuils.ratio_couche)
