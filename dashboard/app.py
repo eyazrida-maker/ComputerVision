@@ -1,4 +1,4 @@
-"""Dashboard Streamlit : analyse en direct d'une vidéo / webcam.
+"""Assistant de sécurité : tableau de bord de supervision.
 
 Lancer depuis la racine du dépôt :   streamlit run dashboard/app.py
 """
@@ -7,7 +7,6 @@ import glob
 import os
 import sys
 import tempfile
-from dataclasses import fields
 
 import cv2
 import pandas as pd
@@ -17,94 +16,152 @@ RACINE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(RACINE, "src"))
 
 from alerts import GestionnaireAlertes, charger_env  # noqa: E402
-from fall_detector import Seuils, NORMAL, CHUTE_DETECTEE, ALERTE  # noqa: E402
+from config import DEMO, DESCRIPTIONS, PROFILS, REEL, seuils_du_profil  # noqa: E402
+from etat_corporel import ACTIF, ENDORMI, IMMOBILITE  # noqa: E402
+from fall_detector import ALERTE, CHUTE_DETECTEE, NORMAL  # noqa: E402
 from pipeline import traiter_source  # noqa: E402
 
-COULEURS = {NORMAL: "#2e9e44", CHUTE_DETECTEE: "#f08c00", ALERTE: "#d6282b"}
-LIBELLES = {NORMAL: "Tout va bien", CHUTE_DETECTEE: "Chute détectée — surveillance",
-            ALERTE: "ALERTE — personne au sol"}
-HISTORIQUE_MAX = 300   # nombre de points affichés sur les courbes
+HISTORIQUE_MAX = 300
+EVENEMENTS_CHUTE = {NORMAL: "Retour à la normale", CHUTE_DETECTEE: "Chute détectée",
+                    ALERTE: "ALERTE : personne au sol"}
+EVENEMENTS_CORPS = {ACTIF: "Activité reprise", ENDORMI: "Personne au repos",
+                    IMMOBILITE: "Immobilité prolongée"}
 
 st.set_page_config(page_title="Assistant de sécurité", page_icon="🛡️", layout="wide")
-st.title("🛡️ Assistant de sécurité — détection de chutes")
 
-# ---------------------------------------------------------------- barre latérale
+st.markdown("""
+<style>
+.carte {border-radius:14px;padding:18px 24px;color:white;margin-bottom:12px}
+.carte .titre {font-size:1.7rem;font-weight:800}
+.carte .detail {font-size:1rem;opacity:.95;margin-top:2px}
+.sous-titre {color:#6b7280;margin-top:-12px;margin-bottom:12px}
+</style>""", unsafe_allow_html=True)
+
+st.title("🛡️ Assistant de sécurité")
+st.markdown("<div class='sous-titre'>Détection de chutes et d'immobilité anormale "
+            "par vision par ordinateur — traitement 100 % local</div>", unsafe_allow_html=True)
+
+# ================================================================ barre latérale
 with st.sidebar:
-    st.header("Source")
-    mode = st.radio("Origine de la vidéo", ["Fichier du dossier data/", "Téléverser une vidéo", "Webcam"])
-    chemin_fichier, televerse = None, None
-    if mode == "Fichier du dossier data/":
+    st.header("1 · Source vidéo")
+    mode = st.radio("Origine", ["Vidéo du dossier data/", "Téléverser une vidéo", "Webcam"],
+                    label_visibility="collapsed")
+    chemin_fichier, televerse, index_webcam = None, None, 0
+    if mode == "Vidéo du dossier data/":
         fichiers = sorted(f for ext in ("*.mp4", "*.avi", "*.mov")
                           for f in glob.glob(os.path.join(RACINE, "data", ext)))
         if fichiers:
             chemin_fichier = st.selectbox("Vidéo", fichiers, format_func=os.path.basename)
         else:
-            st.info("Aucune vidéo dans data/. Ajoutez-en (UR Fall) ou téléversez-en une.")
+            st.info("Aucune vidéo dans data/. Ajoutez-en ou téléversez-en une.")
     elif mode == "Téléverser une vidéo":
         televerse = st.file_uploader("Vidéo", type=["mp4", "avi", "mov"])
     else:
-        index_webcam = st.number_input("Index de la webcam", min_value=0, value=0, step=1)
+        index_webcam = st.number_input("Numéro de la webcam", min_value=0, value=0, step=1)
 
-    st.header("Affichage")
+    st.header("2 · Mode de fonctionnement")
+    profil = st.radio("Mode", PROFILS, label_visibility="collapsed")
+    st.caption(DESCRIPTIONS[profil])
+
+    st.header("3 · Contexte")
+    lieu = st.radio("Où se trouve la personne ?",
+                    ["Non précisé", "Lit / canapé", "Autre pièce"],
+                    help="Au lit, on tolère une immobilité plus longue (sommeil).")
+    zone_repos = {"Non précisé": None, "Lit / canapé": True, "Autre pièce": False}[lieu]
+    forcer_nuit = st.checkbox("Forcer le mode nuit",
+                              help="Sans cette case : automatique avec la webcam (22 h – 7 h), "
+                                   "jamais pour une vidéo enregistrée.")
+
+    st.header("4 · Options")
     afficher_video = st.checkbox("Afficher l'image", value=True,
-                                 help="Décochez pour ne montrer que l'état (respect de la vie privée).")
+                                 help="Décochez pour ne voir que l'état (protection de la vie privée).")
     afficher_squelette = st.checkbox("Dessiner le squelette", value=True)
-
-    st.header("Alertes email")
-    envoyer = st.checkbox("Envoyer un email en cas d'ALERTE", value=False,
+    envoyer = st.checkbox("Prévenir l'aidant par email",
                           help="Identifiants dans le fichier .env (voir README).")
 
-    with st.expander("Seuils du détecteur"):
-        defauts = Seuils()
-        seuils = Seuils(
-            vitesse_chute=st.slider("Vitesse de chute", 0.1, 2.0, defauts.vitesse_chute, 0.05),
-            fenetre_chute=st.slider("Fenêtre de chute (s)", 0.5, 4.0, defauts.fenetre_chute, 0.1),
-            angle_couche=st.slider("Angle « couché » (°)", 30.0, 85.0, defauts.angle_couche, 1.0),
-            ratio_couche=st.slider("Ratio « couché »", 0.5, 2.0, defauts.ratio_couche, 0.05),
-            duree_alerte=st.slider("Délai avant ALERTE (s)", 1.0, 30.0, defauts.duree_alerte, 0.5),
-            duree_relevee=st.slider("Durée « relevé » (s)", 0.5, 5.0, defauts.duree_relevee, 0.5),
-            lissage=defauts.lissage,
-        )
-    demarrer = st.button("▶ Démarrer l'analyse", type="primary", width="stretch")
-    st.caption("Pour arrêter : cliquez sur n'importe quel réglage ou rechargez la page.")
+    # ---- réglages avancés : cachés, avec des noms clairs et valeurs du profil par défaut
+    seuils, seuils_immo = seuils_du_profil(profil)
+    with st.expander("⚙️ Réglages avancés"):
+        st.caption("Facultatif. Les valeurs par défaut dépendent du mode choisi.")
+        seuils.vitesse_chute = st.slider(
+            "Sensibilité à la chute", 0.2, 1.5, seuils.vitesse_chute, 0.05, key=f"v_{profil}",
+            help="Vitesse de descente à partir de laquelle on suspecte une chute. "
+                 "Plus petit = plus sensible (plus de fausses alertes).")
+        seuils.angle_couche = st.slider(
+            "Inclinaison « couché » (°)", 30.0, 85.0, seuils.angle_couche, 1.0, key=f"a_{profil}",
+            help="Angle du tronc à partir duquel la personne est considérée couchée.")
+        seuils.duree_alerte = st.slider(
+            "Temps au sol avant alerte (s)", 1.0, 60.0, seuils.duree_alerte, 1.0, key=f"d_{profil}",
+            help="Durée pendant laquelle la personne doit rester au sol avant l'alerte.")
+        seuils_immo.deplacement_mvt = st.slider(
+            "Sensibilité au mouvement", 0.02, 0.30, seuils_immo.deplacement_mvt, 0.01,
+            key=f"m_{profil}",
+            help="Écart de posture considéré comme un vrai mouvement. "
+                 "Plus petit = le moindre geste compte.")
 
-# ---------------------------------------------------------------- zones d'affichage
-bandeau = st.empty()
+    demarrer = st.button("▶ Démarrer l'analyse", type="primary", width="stretch")
+    st.caption("Pour arrêter : rechargez la page ou changez un réglage.")
+
+# ================================================================ zones d'affichage
+zone_statut = st.empty()
 colonne_video, colonne_infos = st.columns([3, 2])
 zone_video = colonne_video.empty()
 zone_metriques = colonne_infos.empty()
-zone_courbe_vitesse = colonne_infos.empty()
-zone_courbe_angle = colonne_infos.empty()
+with colonne_infos.expander("📈 Courbes techniques", expanded=False):
+    zone_courbe_vitesse = st.empty()
+    zone_courbe_angle = st.empty()
 st.subheader("Journal des événements")
 zone_journal = st.empty()
 
 
-def afficher_etat(etat, raison=""):
-    bandeau.markdown(
-        f"<div style='background:{COULEURS[etat]};color:white;padding:14px 20px;"
-        f"border-radius:10px;font-size:1.4rem;font-weight:700'>{LIBELLES[etat]}"
-        f"<div style='font-size:.9rem;font-weight:400'>{raison}</div></div>",
-        unsafe_allow_html=True)
+def statut_global(etat, etat_corps, raison, raison_corps):
+    """Un seul message pour l'aidant : le plus urgent d'abord."""
+    if etat == ALERTE:
+        return "#d6282b", "🚨", "ALERTE — personne au sol", raison
+    if etat == CHUTE_DETECTEE:
+        return "#f08c00", "⚠️", "Chute détectée — vérification en cours", raison
+    if etat_corps == IMMOBILITE:
+        return "#f08c00", "⏳", "Immobilité prolongée — à vérifier", raison_corps
+    if etat_corps == ENDORMI:
+        return "#3b7dd8", "😴", "Personne au repos", raison_corps
+    return "#2e9e44", "✅", "Tout va bien", ""
 
 
-def afficher_image(zone, frame_bgr):
-    """Affiche une image sans passer par le fichier temporaire de Streamlit
-    (évite l'icône cassée causée par la suppression trop rapide de ce fichier)."""
-    ok, buf = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
+def afficher_statut(etat, etat_corps, raison="", raison_corps="", attente=False):
+    if attente:
+        couleur, icone, titre, detail = "#6b7280", "⏸️", "En attente du démarrage", \
+            "Choisissez une source puis cliquez sur « Démarrer l'analyse »."
+    else:
+        couleur, icone, titre, detail = statut_global(etat, etat_corps, raison, raison_corps)
+    zone_statut.markdown(
+        f"<div class='carte' style='background:{couleur}'>"
+        f"<div class='titre'>{icone} {titre}</div>"
+        f"<div class='detail'>{detail}</div></div>", unsafe_allow_html=True)
+
+
+def afficher_image(frame_bgr):
+    """Affiche une frame sans passer par le cache d'images de Streamlit."""
+    largeur = 640
+    hauteur = int(frame_bgr.shape[0] * largeur / frame_bgr.shape[1])
+    ok, jpg = cv2.imencode(".jpg", cv2.resize(frame_bgr, (largeur, hauteur)),
+                           [cv2.IMWRITE_JPEG_QUALITY, 80])
     if ok:
-        b64 = base64.b64encode(buf).decode()
-        zone.markdown(
-            f'<img src="data:image/jpeg;base64,{b64}" style="width:100%">',
-            unsafe_allow_html=True,
-        )
+        b64 = base64.b64encode(jpg.tobytes()).decode()
+        zone_video.markdown(
+            f"<img src='data:image/jpeg;base64,{b64}' style='width:100%;border-radius:10px'>",
+            unsafe_allow_html=True)
 
 
-afficher_etat(NORMAL, "En attente du démarrage")
+def minsec(t):
+    return f"{int(t // 60):02d}:{int(t % 60):02d}"
 
-# ---------------------------------------------------------------- analyse
+
+afficher_statut(NORMAL, ACTIF, attente=True)
+
+# ================================================================ analyse
 if demarrer:
     source, fichier_temp = None, None
-    if mode == "Fichier du dossier data/":
+    if mode == "Vidéo du dossier data/":
         source = chemin_fichier
     elif mode == "Téléverser une vidéo" and televerse is not None:
         suffixe = os.path.splitext(televerse.name)[1]
@@ -125,43 +182,61 @@ if demarrer:
                 st.warning("Identifiants email absents : mode simulation (aucun email envoyé).")
 
         historique, journal = [], []
-        etat_prec = NORMAL
+        etat_prec, corps_prec = NORMAL, ACTIF
         flux = None
         try:
-            flux = traiter_source(source, seuils, dessiner=afficher_squelette)
+            flux = traiter_source(source, seuils, dessiner=afficher_squelette,
+                                  zone_repos=zone_repos,
+                                  nuit=True if forcer_nuit else None,
+                                  seuils_immobilite=seuils_immo)
             for r in flux:
-                etat, feats, t = r["etat"], r["features"], r["t"]
+                etat, etat_corps = r["etat"], r["etat_corps"]
+                feats, t = r["features"], r["t"]
                 if alertes:
                     alertes.traiter(etat, r["raison"])
+                    alertes.traiter_corps(etat_corps, r["raison_corps"])
                 if feats:
-                    historique.append({"t": round(t, 2), "Vitesse verticale": feats["vitesse_v"],
-                                       "Angle du tronc (°)": feats["angle_tronc"],
-                                       "Ratio": feats["ratio"]})
+                    historique.append({"t": round(t, 2),
+                                       "Vitesse de descente": feats["vitesse_v"],
+                                       "Inclinaison du tronc (°)": feats["angle_tronc"]})
                     del historique[:-HISTORIQUE_MAX]
-                if etat != etat_prec:
-                    journal.append({"t (s)": round(t, 1), "De": etat_prec, "Vers": etat,
-                                    "Détail": r["raison"]})
-                    etat_prec = etat
-                    afficher_etat(etat, r["raison"])
-                    zone_journal.dataframe(pd.DataFrame(journal), width="stretch",
-                                           hide_index=True)
 
-                if r["n"] % 3 == 0:        # on n'affiche qu'une frame sur 3 (fluidité)
+                change = False
+                if etat != etat_prec:
+                    journal.append({"Temps": minsec(t), "Événement": EVENEMENTS_CHUTE[etat],
+                                    "Détail": r["raison"]})
+                    etat_prec, change = etat, True
+                if etat_corps != corps_prec:
+                    journal.append({"Temps": minsec(t), "Événement": EVENEMENTS_CORPS[etat_corps],
+                                    "Détail": r["raison_corps"]})
+                    corps_prec, change = etat_corps, True
+                if change or (etat_corps != ACTIF and r["n"] % 30 == 0):
+                    afficher_statut(etat, etat_corps, r["raison"], r["raison_corps"])
+                if change:
+                    zone_journal.dataframe(pd.DataFrame(journal), width="stretch", hide_index=True)
+
+                if r["n"] % 3 == 0:        # une frame sur 3 : plus fluide
                     if afficher_video:
-                        afficher_image(zone_video, r["frame"])
+                        afficher_image(r["frame"])
+
                     if feats:
+                        couche = (feats["angle_tronc"] > seuils.angle_couche
+                                  or feats["ratio"] > seuils.ratio_couche)
                         with zone_metriques.container():
                             c1, c2, c3 = st.columns(3)
-                            c1.metric("Angle tronc", f"{feats['angle_tronc']:.0f}°")
-                            c2.metric("Ratio", f"{feats['ratio']:.2f}")
-                            c3.metric("Vitesse", f"{feats['vitesse_v']:+.2f}")
+                            c1.metric("Posture", "Couchée" if couche else "Debout / assise")
+                            c2.metric("Inclinaison", f"{feats['angle_tronc']:.0f}°")
+                            c3.metric("Temps", minsec(t))
                     else:
                         zone_metriques.info("Aucune personne détectée")
                     if r["n"] % 9 == 0 and historique:
                         df = pd.DataFrame(historique).set_index("t")
-                        zone_courbe_vitesse.line_chart(df[["Vitesse verticale"]], height=160)
-                        zone_courbe_angle.line_chart(df[["Angle du tronc (°)"]], height=160)
-            st.success(f"Analyse terminée — état final : {etat_prec}")
+                        zone_courbe_vitesse.line_chart(df[["Vitesse de descente"]], height=150)
+                        zone_courbe_angle.line_chart(df[["Inclinaison du tronc (°)"]], height=150)
+            zone_video.empty()
+            if not journal:
+                zone_journal.info("Aucun événement : rien d'anormal détecté.")
+            st.success("Analyse terminée.")
         except RuntimeError as erreur:
             st.error(str(erreur))
         finally:

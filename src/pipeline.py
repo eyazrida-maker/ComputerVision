@@ -1,46 +1,75 @@
 """Chaîne de traitement partagée par main.py et le dashboard.
 
 traiter_source(...) est un GÉNÉRATEUR : à chaque frame il produit un dictionnaire
-    {"n", "t", "frame", "points", "features", "etat", "raison"}
+    {"n", "t", "frame", "points", "features", "etat", "raison",
+     "etat_corps", "raison_corps"}
 Le consommateur (affichage OpenCV, Streamlit, export CSV...) décide quoi en faire.
+
+Paramètres utiles pour l'immobilité :
+  seuils_immobilite : SeuilsImmobilite (valeurs courtes pour une démo)
+  zone_repos        : True (lit/canapé), False (autre pièce), None (inconnu)
+  nuit              : True / False, ou None = automatique (22h-7h, webcam seulement)
 """
+import time
+from datetime import datetime
+
 import cv2
 
 from capture import ouvrir_source
 from pose import DetecteurPose
 from features import CalculateurFeatures
 from fall_detector import DetecteurChute
+from etat_corporel import AnalyseurImmobilite
 
 
-def traiter_source(source, seuils=None, detecteur_pose=None, dessiner=False):
-    """source : '0' (webcam) ou chemin de vidéo.
-    detecteur_pose : injectable (tests) ; par défaut un vrai DetecteurPose.
-    dessiner : dessine le squelette sur `frame` (si le détecteur sait le faire)."""
+def est_nuit(maintenant=None):
+    """True entre 22h et 7h."""
+    h = (maintenant or datetime.now()).hour
+    return h >= 22 or h < 7
+
+
+def traiter_source(source, seuils=None, detecteur_pose=None, dessiner=False,
+                   zone_repos=None, nuit=None, seuils_immobilite=None):
     cap = ouvrir_source(source)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     aspect = cap.get(cv2.CAP_PROP_FRAME_WIDTH) / max(cap.get(cv2.CAP_PROP_FRAME_HEIGHT), 1)
+
+    est_webcam = str(source).isdigit()
+    if nuit is None:
+        nuit_auto = est_webcam          # pour une vidéo enregistrée, l'heure actuelle n'a pas de sens
+    else:
+        nuit_auto = False
 
     cree_ici = detecteur_pose is None
     detecteur_pose = detecteur_pose or DetecteurPose()
     calculateur = CalculateurFeatures()
     detecteur = DetecteurChute(seuils)
+    analyseur = AnalyseurImmobilite(seuils_immobilite)
 
     n = 0
+    t0 = time.monotonic()
     try:
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
-            t = n / fps   # temps issu du numéro de frame : correct aussi pour une vidéo
+            # Webcam : horloge réelle (le fps annoncé est souvent faux).
+            # Fichier vidéo : numéro de frame / fps (indépendant de la vitesse de calcul).
+            t = (time.monotonic() - t0) if est_webcam else n / fps
             points = detecteur_pose.detecter(frame)
             if points is None:
                 calculateur.reinitialiser()
             feats = calculateur.calculer(points, t, aspect)
             etat = detecteur.mettre_a_jour(feats)
+            couche = detecteur.est_couche(feats) if feats else False
+            nuit_actuelle = est_nuit() if nuit_auto else bool(nuit)
+            etat_corps = analyseur.mettre_a_jour(points, feats, couche, etat,
+                                                 aspect, zone_repos, nuit_actuelle)
             if dessiner and hasattr(detecteur_pose, "dessiner"):
                 detecteur_pose.dessiner(frame)
             yield {"n": n, "t": t, "frame": frame, "points": points,
-                   "features": feats, "etat": etat, "raison": detecteur.raison}
+                   "features": feats, "etat": etat, "raison": detecteur.raison,
+                   "etat_corps": etat_corps, "raison_corps": analyseur.raison}
             n += 1
     finally:
         cap.release()
