@@ -1,0 +1,6 @@
+video,verite,detecte,t_detection,etat_final
+chute_01.mp4,True,True,14.866666666666667,CHUTE_DETECTEE
+chute_02.mp4,True,True,3.1,CHUTE_DETECTEE
+normal_01.mp4,False,False,,NORMAL
+normal_02.mp4,False,False,,NORMAL
+normal_03.mp4,False,False,,NORMAL

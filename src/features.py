@@ -17,7 +17,6 @@ Conventions :
 """
 import math
 
-
 class CalculateurFeatures:
     def __init__(self):
         self._cg_prec = None

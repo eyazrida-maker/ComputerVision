@@ -4,6 +4,10 @@ Les identifiants sont lus dans le fichier .env (jamais sur GitHub, voir .env.exa
 Sans identifiants valides, le module passe en MODE SIMULATION : il affiche l'alerte
 au lieu de l'envoyer, ce qui permet de développer sans compte email.
 
+Deux types d'alertes, avec chacune son anti-spam :
+  - traiter()       : chute confirmée (état ALERTE)
+  - traiter_corps() : SUSPICION d'immobilité prolongée (état IMMOBILITE_PROLONGEE)
+
 Test d'envoi réel :  python src/alerts.py --test
 """
 import argparse
@@ -16,6 +20,7 @@ from datetime import datetime
 from email.message import EmailMessage
 
 from fall_detector import ALERTE
+from etat_corporel import IMMOBILITE
 
 
 def charger_env(chemin=".env"):
@@ -70,24 +75,28 @@ def envoyer_email(config, sujet, corps, image_jpeg=None):
 
 
 class GestionnaireAlertes:
-    """Déclenche un email quand l'état PASSE à ALERTE, avec un délai minimum entre
-    deux emails (anti-spam). L'envoi se fait dans un thread pour ne pas figer la vidéo."""
+    """Déclenche un email quand l'état PASSE à ALERTE (chute) ou à IMMOBILITE_PROLONGEE
+    (suspicion), avec un délai minimum entre deux emails du même type (anti-spam).
+    L'envoi se fait dans un thread pour ne pas figer la vidéo."""
 
-    def __init__(self, config=None, delai_minimum=300.0, asynchrone=True,
-                 envoyeur=None, horloge=time.monotonic):
+    def __init__(self, config=None, delai_minimum=300.0, delai_minimum_corps=1800.0,
+                 asynchrone=True, envoyeur=None, horloge=time.monotonic):
         self.config = config or ConfigEmail.depuis_env()
-        self.delai_minimum = delai_minimum      # secondes entre deux emails
+        self.delai_minimum = delai_minimum              # s entre deux emails de chute
+        self.delai_minimum_corps = delai_minimum_corps  # s entre deux emails d'immobilité
         self.asynchrone = asynchrone
         self._envoyeur = envoyeur or envoyer_email
         self._horloge = horloge
         self._etat_prec = None
         self._dernier_envoi = None
+        self._corps_prec = None
+        self._dernier_envoi_corps = None
         self.simulation = not self.config.complete()
         if self.simulation:
             print("[alertes] Identifiants email absents : MODE SIMULATION (rien n'est envoyé).")
 
     def traiter(self, etat, raison="", image_jpeg=None):
-        """À appeler à chaque frame avec l'état du détecteur. Renvoie True si une alerte part."""
+        """Chute. À appeler à chaque frame. Renvoie True si une alerte part."""
         nouvelle_alerte = (etat == ALERTE and self._etat_prec != ALERTE)
         self._etat_prec = etat
         if not nouvelle_alerte:
@@ -104,6 +113,28 @@ class GestionnaireAlertes:
                  f"Détail : {raison or 'non précisé'}\n\n"
                  "Merci de vérifier rapidement que tout va bien.")
         self._expedier(sujet, corps, image_jpeg)
+        return True
+
+    def traiter_corps(self, etat_corps, raison=""):
+        """Immobilité prolongée sans chute. À appeler à chaque frame.
+        Renvoie True si un email part. C'est une SUSPICION, jamais un constat."""
+        nouvelle = (etat_corps == IMMOBILITE and self._corps_prec != IMMOBILITE)
+        self._corps_prec = etat_corps
+        if not nouvelle:
+            return False
+        maintenant = self._horloge()
+        if (self._dernier_envoi_corps is not None
+                and maintenant - self._dernier_envoi_corps < self.delai_minimum_corps):
+            return False
+        self._dernier_envoi_corps = maintenant
+
+        heure = datetime.now().strftime("%d/%m/%Y à %H:%M:%S")
+        sujet = "Attention : immobilité prolongée"
+        corps = (f"Aucun mouvement significatif détecté le {heure}.\n"
+                 f"Détail : {raison or 'non précisé'}\n\n"
+                 "Ceci est une SUSPICION : la personne dort peut-être ou se repose. "
+                 "Merci de vérifier si possible.")
+        self._expedier(sujet, corps, None)
         return True
 
     def _expedier(self, sujet, corps, image_jpeg):
